@@ -23,6 +23,27 @@ public struct ScanProgress: Sendable {
     }
 }
 
+/// Thread-safe live accumulator for streaming scan progress counters.
+private final class ScanProgressAccumulator: @unchecked Sendable {
+    private let lock = NSLock()
+    private var itemCount: Int = 0
+    private var byteCount: Int64 = 0
+    
+    func add(bytes: Int64) -> (items: Int, bytes: Int64) {
+        lock.lock()
+        defer { lock.unlock() }
+        itemCount += 1
+        byteCount += bytes
+        return (itemCount, byteCount)
+    }
+    
+    func snapshot() -> (items: Int, bytes: Int64) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (itemCount, byteCount)
+    }
+}
+
 /// Orchestrates multi-category filesystem scans with async streaming and cancellation.
 public final class ScanEngine: Sendable {
     public static let shared = ScanEngine()
@@ -35,6 +56,7 @@ public final class ScanEngine: Sendable {
         } else {
             self.scanners = [
                 .systemCaches: SystemCachesScanner(),
+                .tempFiles: TempFilesScanner(),
                 .userLogs: UserLogsScanner(),
                 .appLeftovers: AppLeftoversScanner(),
                 .browserCaches: BrowserCachesScanner(),
@@ -51,11 +73,6 @@ public final class ScanEngine: Sendable {
     }
     
     /// Executes a scan for the specified categories, streaming live progress without blocking.
-    ///
-    /// - Parameters:
-    ///   - categories: The set of categories to scan.
-    ///   - onProgress: Live progress reporting closure called as items are found.
-    /// - Returns: Aggregated ScanResult.
     public func scan(
         categories: [ScanCategory],
         onProgress: (@Sendable (ScanProgress) -> Void)? = nil
@@ -63,8 +80,7 @@ public final class ScanEngine: Sendable {
         let startTime = Date()
         var itemsByCategory: [ScanCategory: [ScannedItem]] = [:]
         var inaccessiblePaths: [String] = []
-        var totalItemsCount = 0
-        var totalBytesCount: Int64 = 0
+        let accumulator = ScanProgressAccumulator()
         
         let totalCategories = max(1, categories.count)
         
@@ -74,32 +90,31 @@ public final class ScanEngine: Sendable {
             guard let scanner = scanners[category] else { continue }
             
             let baseFraction = Double(index) / Double(totalCategories)
+            let currentSnap = accumulator.snapshot()
             onProgress?(
                 ScanProgress(
                     currentCategory: category,
                     statusMessage: "Scanning \(category.title)...",
-                    itemsFoundCount: totalItemsCount,
-                    bytesFound: totalBytesCount,
+                    itemsFoundCount: currentSnap.items,
+                    bytesFound: currentSnap.bytes,
                     progressFraction: baseFraction
                 )
             )
             
             do {
-                let items = try await scanner.scan { [totalItemsCount, totalBytesCount] item in
-                    let currentCount = totalItemsCount + 1
-                    let currentBytes = totalBytesCount + item.size
+                let items = try await scanner.scan { item in
+                    let updated = accumulator.add(bytes: item.size)
                     onProgress?(
                         ScanProgress(
                             currentCategory: category,
                             statusMessage: "Analyzing: \(item.displayName)",
-                            itemsFoundCount: currentCount,
-                            bytesFound: currentBytes,
+                            itemsFoundCount: updated.items,
+                            bytesFound: updated.bytes,
                             progressFraction: baseFraction + (0.8 / Double(totalCategories))
                         )
                     )
                 }
                 
-                // Track inaccessible files or errors
                 for item in items {
                     if let error = item.accessError {
                         inaccessiblePaths.append("\(item.path): \(error)")
@@ -107,8 +122,6 @@ public final class ScanEngine: Sendable {
                 }
                 
                 itemsByCategory[category] = items
-                totalItemsCount += items.count
-                totalBytesCount += items.reduce(0) { $0 + $1.size }
             } catch {
                 inaccessiblePaths.append("Category \(category.title): \(error.localizedDescription)")
             }

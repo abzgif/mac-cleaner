@@ -1,6 +1,6 @@
 import Foundation
 
-/// Scans Xcode DerivedData, iOS DeviceSupport, and Simulator caches without touching package manager repositories.
+/// Scans Xcode DerivedData, iOS/watchOS DeviceSupport, Archives, Device Logs, Xcode Caches, and Simulator Caches/Devices.
 public final class XcodeJunkScanner: Scannable, Sendable {
     public let category: ScanCategory = .xcodeJunk
     
@@ -11,14 +11,18 @@ public final class XcodeJunkScanner: Scannable, Sendable {
         let fileManager = FileManager.default
         let home = fileManager.homeDirectoryForCurrentUser
         
-        let developerTargets: [(name: String, base: URL, expandSubdirs: Bool)] = [
-            ("Xcode DerivedData", home.appendingPathComponent("Library/Developer/Xcode/DerivedData"), true),
-            ("iOS DeviceSupport", home.appendingPathComponent("Library/Developer/Xcode/iOS DeviceSupport"), true),
-            ("watchOS DeviceSupport", home.appendingPathComponent("Library/Developer/Xcode/watchOS DeviceSupport"), true),
-            ("Simulator Caches", home.appendingPathComponent("Library/Developer/CoreSimulator/Caches"), false)
+        let developerTargets: [(name: String, base: URL, expandSubdirs: Bool, selectByDefault: Bool, risk: String?)] = [
+            ("Xcode DerivedData", home.appendingPathComponent("Library/Developer/Xcode/DerivedData"), true, true, nil),
+            ("iOS DeviceSupport", home.appendingPathComponent("Library/Developer/Xcode/iOS DeviceSupport"), true, true, nil),
+            ("watchOS DeviceSupport", home.appendingPathComponent("Library/Developer/Xcode/watchOS DeviceSupport"), true, true, nil),
+            ("iOS Device Logs", home.appendingPathComponent("Library/Developer/Xcode/iOS Device Logs"), false, true, nil),
+            ("Xcode Cache", home.appendingPathComponent("Library/Caches/com.apple.dt.Xcode"), false, true, nil),
+            ("Simulator Caches", home.appendingPathComponent("Library/Developer/CoreSimulator/Caches"), false, true, nil),
+            ("Xcode Archives", home.appendingPathComponent("Library/Developer/Xcode/Archives"), true, false, "App Archive")
         ]
         
         for target in developerTargets {
+            if Task.isCancelled { break }
             guard fileManager.fileExists(atPath: target.base.path),
                   fileManager.isReadableFile(atPath: target.base.path) else { continue }
             
@@ -32,8 +36,8 @@ public final class XcodeJunkScanner: Scannable, Sendable {
                 for itemURL in subdirs {
                     if Task.isCancelled { break }
                     
-                    let size = ScannerHelper.size(of: itemURL)
-                    guard size > 1024 * 1024 else { continue }
+                    let size = DiskSizingEngine.measure(url: itemURL).effectiveBytes
+                    guard size > 1024 * 1024 else { continue } // > 1 MB
                     
                     let modDate = ScannerHelper.modificationDate(of: itemURL)
                     let item = ScannedItem(
@@ -42,13 +46,14 @@ public final class XcodeJunkScanner: Scannable, Sendable {
                         size: size,
                         category: category,
                         modificationDate: modDate,
-                        isSelected: true
+                        isSelected: target.selectByDefault,
+                        riskWarning: target.risk
                     )
                     results.append(item)
                     onFoundItem?(item)
                 }
             } else {
-                let size = ScannerHelper.size(of: target.base)
+                let size = DiskSizingEngine.measure(url: target.base).effectiveBytes
                 guard size > 1024 * 1024 else { continue }
                 
                 let modDate = ScannerHelper.modificationDate(of: target.base)
@@ -58,7 +63,8 @@ public final class XcodeJunkScanner: Scannable, Sendable {
                     size: size,
                     category: category,
                     modificationDate: modDate,
-                    isSelected: true
+                    isSelected: target.selectByDefault,
+                    riskWarning: target.risk
                 )
                 results.append(item)
                 onFoundItem?(item)

@@ -15,7 +15,12 @@ if [ ! -f "build/CleanMac-${VERSION}.dmg" ]; then
     VERSION="${VERSION}" bash scripts/create_dmg.sh || true
 fi
 
-# 2. Push commit and tag to origin
+# 2. Ensure tag exists locally, then push commit and tag to origin
+if ! git rev-parse "${TAG}" >/dev/null 2>&1; then
+    echo "🏷️  Creating git tag '${TAG}'..."
+    git tag -a "${TAG}" -m "CleanMac ${TAG}"
+fi
+
 echo "🚀 Pushing 'main' branch and tag '${TAG}' to GitHub..."
 git push origin main
 git push origin "${TAG}" --force
@@ -31,11 +36,11 @@ if command -v gh >/dev/null 2>&1; then
         --notes-file - <<EOF
 ## What's New in CleanMac ${TAG}
 
-- **In-App Update Checker & One-Click Installer**: Check for updates directly in **Settings & Protection** and install new versions automatically.
-- **Streamlined Minimal 4-Tab UI**: Rebuilt interface around **Smart Clean**, **Applications**, **Storage Explorer**, and **Settings & Protection** with live storage telemetry.
-- **SDK & Developer Cache Cleanup**: Clean individual Android SDK images/NDKs/platforms, Gradle, Maven, Xcode/Simulator SDKs, and package manager caches on demand.
-- **Multi-Select App Uninstaller**: Select multiple apps with checkboxes or \`Select All\` to batch-uninstall applications and clean their residual files.
-- **Hardened App & IDE Protection**: Protects \`~/Library/Application Support\`, \`~/Library/Preferences\`, \`.app\` bundle signatures, JDownloader 2, and Android Studio IDE state.
+- **Accurate APFS Physical Disk Sizing (\`DiskSizingEngine\`)**: Rebuilt sizing on POSIX \`fts_open\` using allocated disk blocks (\`st_blocks * 512\`), descending into \`.app\`/\`.framework\` packages and hidden files, deduplicating hardlinks, ignoring iCloud dataless placeholders, and surfacing TCC-locked containers instead of \`Zero kB\`.
+- **Complete App Uninstaller with Group Containers**: Discovers \`~/Library/Group Containers\` (with Apple Team ID & \`group.\` prefix matching for apps like Telegram), \`HTTPStorages\`, \`WebKit\`, \`Logs\`, \`Application Scripts\`, \`Cookies\`, and \`LaunchAgents\`, grouped cleanly in the inspector.
+- **Real Temp & Sandboxed Cache Discovery**: Added \`TempFilesScanner\` (\`\$TMPDIR\`, \`DARWIN_USER_CACHE_DIR\`, stale user-owned \`/tmp\`), sandboxed container caches, all Chromium browser profiles, Safari container caches, and Flutter/Xcode developer caches.
+- **Rate-Limit-Free GitHub Updater (Fixes 403)**: Checks GitHub's rate-limit-free \`releases.atom\` feed and \`/releases/latest\` redirect first so update checks never fail with HTTP 403.
+- **Actual App Icon & Minimal Neutral UI Redesign**: Replaced the placeholder sidebar icon with the real CleanMac app logo and refined Smart Clean, Applications, Storage Explorer, and Settings with a clean neutral macOS interface.
 EOF
     echo "🎉 GitHub Release ${TAG} published successfully!"
     exit 0
@@ -48,7 +53,7 @@ if [ -z "$TOKEN" ]; then
     exit 0
 fi
 
-NOTES="## What's New in CleanMac ${TAG}\n\n- **In-App Update Checker & One-Click Installer**: Check for updates directly in Settings and install new versions automatically.\n- **Streamlined Minimal 4-Tab UI**: Rebuilt interface around Smart Clean, Applications, Storage Explorer, and Settings & Protection with live storage telemetry.\n- **SDK & Developer Cache Cleanup**: Clean individual Android SDK images/NDKs/platforms, Gradle, Maven, Xcode/Simulator SDKs, and package manager caches on demand.\n- **Multi-Select App Uninstaller**: Select multiple apps with checkboxes or Select All to batch-uninstall applications and clean their residual files.\n- **Hardened App & IDE Protection**: Protects ~/Library/Application Support, ~/Library/Preferences, .app bundle signatures, JDownloader 2, and Android Studio IDE state."
+NOTES="## What's New in CleanMac ${TAG}\n\n- **Accurate APFS Physical Disk Sizing (DiskSizingEngine)**: Rebuilt sizing on POSIX fts_open using allocated disk blocks, descending into packages and hidden files, deduplicating hardlinks, and surfacing TCC-locked containers instead of Zero kB.\n- **Complete App Uninstaller with Group Containers**: Discovers Group Containers (with Apple Team ID & group. prefix matching for apps like Telegram), HTTPStorages, WebKit, Logs, Application Scripts, Cookies, and LaunchAgents.\n- **Real Temp & Sandboxed Cache Discovery**: Added TempFilesScanner, sandboxed container caches, all Chromium browser profiles, Safari container caches, and Flutter/Xcode developer caches.\n- **Rate-Limit-Free GitHub Updater (Fixes 403)**: Uses GitHub's rate-limit-free releases.atom feed and /releases/latest redirect first so update checks never fail with HTTP 403.\n- **Actual App Icon & Minimal Neutral UI Redesign**: Replaced the placeholder sidebar icon with the real CleanMac app logo and refined the full macOS interface."
 
 PAYLOAD=$(cat <<EOF
 {

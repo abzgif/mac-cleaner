@@ -1,8 +1,9 @@
 import Foundation
 
-/// Defines categories of system junk, caches, logs, SDKs, and files that CleanMac can scan.
+/// Defines categories of system junk, caches, logs, temp files, SDKs, and files that CleanMac can scan.
 public enum ScanCategory: String, CaseIterable, Identifiable, Codable, Sendable {
     case systemCaches = "system_caches"
+    case tempFiles = "temp_files"
     case browserCaches = "browser_caches"
     case userLogs = "user_logs"
     case trash = "trash"
@@ -17,20 +18,21 @@ public enum ScanCategory: String, CaseIterable, Identifiable, Codable, Sendable 
     
     public var id: String { rawValue }
     
-    /// Primary categories displayed in the Smart Clean interface, including SDKs & Developer Caches.
+    /// Primary categories displayed in the Smart Clean interface.
     public static var smartCleanCategories: [ScanCategory] {
-        [.systemCaches, .browserCaches, .userLogs, .trash, .developerPackages, .xcodeJunk, .downloads]
+        [.systemCaches, .tempFiles, .browserCaches, .userLogs, .trash, .developerPackages, .xcodeJunk, .downloads]
     }
     
     /// User-facing display title for the category.
     public var title: String {
         switch self {
         case .systemCaches: return "Application Caches"
+        case .tempFiles: return "System & User Temp Files"
         case .browserCaches: return "Browser Caches"
         case .userLogs: return "Logs & Crash Reports"
         case .trash: return "Trash Bin"
         case .developerPackages: return "SDKs & Developer Caches"
-        case .xcodeJunk: return "Xcode & Simulator SDKs"
+        case .xcodeJunk: return "Xcode & Simulator Junk"
         case .downloads: return "Old Installers (.dmg / .pkg)"
         case .appLeftovers: return "Saved Window States"
         case .mailAttachments: return "Mail Downloads"
@@ -44,17 +46,19 @@ public enum ScanCategory: String, CaseIterable, Identifiable, Codable, Sendable 
     public var description: String {
         switch self {
         case .systemCaches:
-            return "Safe temporary user caches (preserves JDownloader 2, Android Studio IDE state, and active apps)."
+            return "User, sandboxed container, HTTPStorage, and WebKit caches (preserves IDEs, JDownloader 2, and active apps)."
+        case .tempFiles:
+            return "Stale temporary files and Darwin user cache artifacts in macOS temp directories."
         case .browserCaches:
-            return "Temporary web media and page caches from closed browsers (preserves logins, history, and bookmarks)."
+            return "Web media, code, GPU, and service worker caches across all browser profiles (preserves logins & history)."
         case .userLogs:
-            return "Diagnostic logs and old crash reports accumulated over time."
+            return "Diagnostic logs, crash reports, and sandboxed app logs accumulated over time."
         case .trash:
             return "Files sitting in your macOS Trash bin consuming storage space."
         case .developerPackages:
-            return "Android SDK platforms, system images, NDKs, AVDs, Gradle, Maven, Homebrew, NPM, Yarn, PNPM, Pip, and Cargo."
+            return "Android SDKs, NDKs, AVDs, Gradle, Maven, Homebrew, NPM, Yarn, PNPM, Bun, Pip, UV, Cargo, Go, and Pub caches."
         case .xcodeJunk:
-            return "Xcode DerivedData, iOS/watchOS DeviceSupport symbols, Simulator caches, SwiftPM, and CocoaPods."
+            return "Xcode DerivedData, DeviceSupport symbols, Archives, and Simulator caches."
         case .downloads:
             return "Leftover installer disk images (.dmg, .pkg) in your Downloads folder."
         case .appLeftovers:
@@ -64,7 +68,7 @@ public enum ScanCategory: String, CaseIterable, Identifiable, Codable, Sendable 
         case .languageFiles:
             return "Disabled for safety to preserve macOS Gatekeeper app signatures."
         case .largeOldFiles:
-            return "Files larger than 50 MB not opened in over 90 days."
+            return "Files larger than 50 MB not modified in over 90 days."
         case .duplicates:
             return "Byte-for-byte identical files verified via SHA-256 hashing."
         }
@@ -74,6 +78,7 @@ public enum ScanCategory: String, CaseIterable, Identifiable, Codable, Sendable 
     public var iconName: String {
         switch self {
         case .systemCaches: return "internaldrive"
+        case .tempFiles: return "clock.arrow.2.circlepath"
         case .browserCaches: return "globe"
         case .userLogs: return "doc.text"
         case .trash: return "trash"
@@ -91,7 +96,7 @@ public enum ScanCategory: String, CaseIterable, Identifiable, Codable, Sendable 
     /// Indicates whether this category is included by default in Smart Clean.
     public var isDefaultSmartScan: Bool {
         switch self {
-        case .systemCaches, .browserCaches, .userLogs, .trash, .developerPackages, .xcodeJunk:
+        case .systemCaches, .tempFiles, .browserCaches, .userLogs, .trash, .developerPackages, .xcodeJunk:
             return true
         case .downloads, .appLeftovers, .mailAttachments, .languageFiles, .largeOldFiles, .duplicates:
             return false
@@ -102,7 +107,7 @@ public enum ScanCategory: String, CaseIterable, Identifiable, Codable, Sendable 
     /// rather than moved into ~/.Trash (which keeps the bytes on disk).
     public var deletesDirectlyToFreeSpace: Bool {
         switch self {
-        case .systemCaches, .browserCaches, .userLogs, .trash, .developerPackages, .xcodeJunk:
+        case .systemCaches, .tempFiles, .browserCaches, .userLogs, .trash, .developerPackages, .xcodeJunk:
             return true
         case .downloads, .appLeftovers, .mailAttachments, .languageFiles, .largeOldFiles, .duplicates:
             return false

@@ -18,11 +18,123 @@ func assertEqual<T: Equatable>(_ a: T, _ b: T, _ message: String, file: StaticSt
 }
 
 @MainActor
+func runDiskSizingEngineTests() throws {
+    print("🔹 Running DiskSizingEngineTests...")
+    let fm = FileManager.default
+    let tempDir = fm.temporaryDirectory.appendingPathComponent("CleanMacSizingTest_\(UUID().uuidString)")
+    try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: tempDir) }
+    
+    // 1. Nested package (.app bundle + nested .framework) MUST be measured accurately
+    let nestedApp = tempDir.appendingPathComponent("Nested.app/Contents/Frameworks/Inner.framework")
+    try fm.createDirectory(at: nestedApp, withIntermediateDirectories: true)
+    let binFile = nestedApp.appendingPathComponent("InnerBin")
+    try Data(repeating: 0xAA, count: 256 * 1024).write(to: binFile) // 256 KB
+    
+    // 2. Hidden directory & hidden file MUST be measured accurately
+    let hiddenDir = tempDir.appendingPathComponent(".hidden_cache")
+    try fm.createDirectory(at: hiddenDir, withIntermediateDirectories: true)
+    let hiddenFile = hiddenDir.appendingPathComponent(".blob.dat")
+    try Data(repeating: 0xBB, count: 128 * 1024).write(to: hiddenFile) // 128 KB
+    
+    // 3. Symlink to binFile MUST NOT double-count 256 KB
+    let symlinkURL = tempDir.appendingPathComponent("symlink_to_bin")
+    try fm.createSymbolicLink(at: symlinkURL, withDestinationURL: binFile)
+    
+    // 4. Hardlink to hiddenFile MUST NOT double-count 128 KB
+    let hardlinkURL = tempDir.appendingPathComponent("hardlink_to_hidden")
+    try fm.linkItem(at: hiddenFile, to: hardlinkURL)
+    
+    let measured = DiskSizingEngine.measure(url: tempDir)
+    let expectedMin: Int64 = 384 * 1024 // 256 KB + 128 KB
+    let expectedMax: Int64 = 450 * 1024 // Allow APFS block alignment overhead, must NOT be ~512+ KB from double counting
+    
+    assertTrue(measured.effectiveBytes >= expectedMin, "Expected >= 384 KB (packages + hidden files), got \(measured.effectiveBytes)")
+    assertTrue(measured.effectiveBytes <= expectedMax, "Expected <= 450 KB (no symlink/hardlink double-count), got \(measured.effectiveBytes)")
+    assertEqual(measured.fileCount, 2, "Should count exactly 2 unique regular files")
+    assertEqual(measured.inaccessibleCount, 0, "Temp dir should have 0 inaccessible entries")
+    
+    print("  ✅ DiskSizingEngineTests passed! (measured: \(ByteFormatter.format(measured.effectiveBytes)))")
+}
+
+@MainActor
+func runAppUninstallerMatchingTests() {
+    print("🔹 Running AppUninstallerMatchingTests...")
+    
+    // Telegram Group Container with 10-char Apple Team ID prefix
+    assertTrue(
+        AppUninstallerScanner.matchesApp(
+            entryNameLower: "6n38vws5bx.ru.keepcoder.telegram",
+            appName: "Telegram",
+            bundleID: "ru.keepcoder.Telegram"
+        ),
+        "Should match TeamID-prefixed Telegram Group Container"
+    )
+    
+    // group.-prefixed Group Container
+    assertTrue(
+        AppUninstallerScanner.matchesApp(
+            entryNameLower: "group.com.example.mytool.shared",
+            appName: "MyTool",
+            bundleID: "com.example.mytool"
+        ),
+        "Should match group.-prefixed Group Container"
+    )
+    
+    // Extension container
+    assertTrue(
+        AppUninstallerScanner.matchesApp(
+            entryNameLower: "ru.keepcoder.telegram.telegramshare",
+            appName: "Telegram",
+            bundleID: "ru.keepcoder.Telegram"
+        ),
+        "Should match app extension container"
+    )
+    
+    // Unrelated bundle must NOT match
+    assertTrue(
+        !AppUninstallerScanner.matchesApp(
+            entryNameLower: "com.spotify.client",
+            appName: "Telegram",
+            bundleID: "ru.keepcoder.Telegram"
+        ),
+        "Should NOT match unrelated app"
+    )
+    
+    print("  ✅ AppUninstallerMatchingTests passed!")
+}
+
+@MainActor
+func runAtomFeedUpdaterTests() {
+    print("🔹 Running AtomFeedUpdaterTests...")
+    
+    let sampleXML = """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <feed xmlns="http://www.w3.org/2005/Atom">
+      <title>Release notes from mac-cleaner</title>
+      <entry>
+        <id>tag:github.com,2008:Repository/123/v1.3.0</id>
+        <link rel="alternate" type="text/html" href="https://example.invalid/abzgif/mac-cleaner/releases/tag/v1.3.0"/>
+        <title>CleanMac v1.3.0</title>
+        <content type="html">&lt;ul&gt;&lt;li&gt;Accurate APFS sizing&lt;/li&gt;&lt;li&gt;Group Container support&lt;/li&gt;&lt;/ul&gt;</content>
+      </entry>
+    </feed>
+    """
+    let data = Data(sampleXML.utf8)
+    let entry = AppUpdaterViewModel.parseLatestAtomRelease(from: data)
+    assertTrue(entry != nil, "Should parse Atom release entry")
+    assertEqual(entry?.tag, "v1.3.0", "Parsed tag should be v1.3.0")
+    assertEqual(entry?.version, "1.3.0", "Parsed version should be 1.3.0")
+    assertTrue(entry?.notes.contains("Accurate APFS sizing") == true, "Parsed notes should strip HTML cleanly")
+    
+    print("  ✅ AtomFeedUpdaterTests passed!")
+}
+
+@MainActor
 func runSafetyPolicyTests() {
     print("🔹 Running SafetyPolicyTests...")
     let policy = SafetyPolicy()
     
-    // 1. System Denylist Protection
     let denylisted = [
         "/System",
         "/System/Library",
@@ -48,7 +160,6 @@ func runSafetyPolicyTests() {
         }
     }
     
-    // 2. Root and Empty Protection
     if case .failure(let v) = policy.validateDeletionSafety(for: "/") {
         assertTrue(v == .rootOrEmptyPath, "Expected rootOrEmptyPath for /")
     } else {
@@ -60,7 +171,6 @@ func runSafetyPolicyTests() {
         assertTrue(false, "Whitespace path was allowed!")
     }
     
-    // 3. User Critical Directories Protection
     let home = FileManager.default.homeDirectoryForCurrentUser
     let criticalPaths = [
         home.path,
@@ -84,7 +194,6 @@ func runSafetyPolicyTests() {
         }
     }
     
-    // 4. JDownloader 2, Android Studio, Application Support & .app Bundle Internal Protection
     let protectedAppPaths = [
         "/Applications/JDownloader 2/JDownloader2.app/Contents/Resources/es.lproj",
         "/Applications/JDownloader2.app/Contents/Java/Core.jar",
@@ -108,7 +217,6 @@ func runSafetyPolicyTests() {
         }
     }
     
-    // 5. Custom Exclusions
     let customExclusion = "/Users/testuser/MySpecialFolder"
     let subPath = "/Users/testuser/MySpecialFolder/cache.tmp"
     let result = policy.validateDeletionSafety(for: subPath, userExclusions: [customExclusion])
@@ -137,7 +245,6 @@ func runCleanupEngineTests() async throws {
     let historyService = HistoryService(customStorageURL: historyURL)
     let engine = CleanupEngine(safetyPolicy: SafetyPolicy.shared, historyService: historyService)
     
-    // 1. Denylist Protection
     let systemItem = ScannedItem(
         url: URL(fileURLWithPath: "/System/Library/test.txt"),
         size: 1024,
@@ -147,7 +254,6 @@ func runCleanupEngineTests() async throws {
     assertEqual(cleanResult.report.fileCount, 0, "Denylisted item should not be cleaned")
     assertEqual(cleanResult.skippedViolations.count, 1, "Denylisted item should be skipped as violation")
     
-    // 2. Safe Trash / Direct Cleanup
     let safeFile = tempDir.appendingPathComponent("safe_junk.tmp")
     try "test junk data".write(to: safeFile, atomically: true, encoding: .utf8)
     let safeItem = ScannedItem(
@@ -160,7 +266,6 @@ func runCleanupEngineTests() async throws {
     assertEqual(safeCleanResult.report.bytesFreed, 14, "Bytes freed should match item size")
     assertTrue(!FileManager.default.fileExists(atPath: safeFile.path), "Original file should no longer exist at original path")
     
-    // 3. User Exclusions
     let excludedDir = tempDir.appendingPathComponent("Excluded")
     try FileManager.default.createDirectory(at: excludedDir, withIntermediateDirectories: true)
     let excludedFile = excludedDir.appendingPathComponent("keep_me.txt")
@@ -204,7 +309,6 @@ func runDuplicateFinderTests() async throws {
     assertEqual(selected.count, 1, "Duplicate copy should be selected")
     assertEqual(unselected.count, 1, "Original copy should be preserved unselected")
     
-    // SHA-256 test
     let hash = HashUtility.sha256(of: file1)
     assertTrue(hash != nil, "Hash should be computed")
     assertEqual(hash?.count ?? 0, 64, "SHA-256 hash length should be 64 characters")
@@ -229,11 +333,10 @@ func runByteFormatterTests() {
 @MainActor
 func runUpdaterVersionComparisonTests() {
     print("🔹 Running UpdaterVersionComparisonTests...")
-    assertTrue(AppUpdaterViewModel.isVersion("1.1.0", newerThan: "1.0.0"), "1.1.0 should be newer than 1.0.0")
     assertTrue(AppUpdaterViewModel.isVersion("1.2.0", newerThan: "1.1.0"), "1.2.0 should be newer than 1.1.0")
     assertTrue(AppUpdaterViewModel.isVersion("2.0.0", newerThan: "1.9.9"), "2.0.0 should be newer than 1.9.9")
-    assertTrue(!AppUpdaterViewModel.isVersion("1.1.0", newerThan: "1.1.0"), "Same version should not be newer")
-    assertTrue(!AppUpdaterViewModel.isVersion("1.0.0", newerThan: "1.1.0"), "Older version should not be newer")
+    assertTrue(!AppUpdaterViewModel.isVersion("1.2.0", newerThan: "1.2.0"), "Same version should not be newer")
+    assertTrue(!AppUpdaterViewModel.isVersion("1.0.0", newerThan: "1.2.0"), "Older version should not be newer")
     print("  ✅ UpdaterVersionComparisonTests passed!")
 }
 
@@ -247,7 +350,7 @@ func runScanEngineTests() async {
     for item in result.allItems where item.category == .systemCaches {
         assertTrue(!SafetyPolicy.shared.isProtectedCacheOrAppPath(item.path), "Protected item must never appear in System Caches: \(item.path)")
     }
-    print("  ✅ ScanEngineTests passed!")
+    print("  ✅ ScanEngineTests passed! (found \(result.allItems.count) items, \(result.formattedTotalSize))")
 }
 
 @MainActor
@@ -255,24 +358,24 @@ func runSpaceAnalyzerTests() async {
     print("🔹 Running SpaceAnalyzerTests...")
     let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("SpaceAnalyzerTest_\(UUID().uuidString)")
     let subDir = tempDir.appendingPathComponent("SubFolder")
+    let pkgDir = tempDir.appendingPathComponent("Sample.app/Contents")
     try? FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+    try? FileManager.default.createDirectory(at: pkgDir, withIntermediateDirectories: true)
     
     let fileA = tempDir.appendingPathComponent("fileA.bin")
     let fileB = subDir.appendingPathComponent("fileB.bin")
-    let dataA = Data(repeating: 0x41, count: 1024 * 100) // 100 KB
-    let dataB = Data(repeating: 0x42, count: 1024 * 300) // 300 KB
-    try? dataA.write(to: fileA)
-    try? dataB.write(to: fileB)
+    let fileC = pkgDir.appendingPathComponent("appbin")
+    try? Data(repeating: 0x41, count: 1024 * 100).write(to: fileA) // 100 KB
+    try? Data(repeating: 0x42, count: 1024 * 300).write(to: fileB) // 300 KB
+    try? Data(repeating: 0x43, count: 1024 * 200).write(to: fileC) // 200 KB inside .app package
     
     let service = SpaceAnalyzerService.shared
     let rootNode = await service.analyzeDirectory(at: tempDir)
     
-    assertTrue(rootNode.size >= 400 * 1024, "Total size should be at least 400 KB, got \(rootNode.size)")
-    assertTrue(!rootNode.children.isEmpty, "Root node should have children")
-    
-    let subNode = rootNode.children.first { $0.name == "SubFolder" }
-    assertTrue(subNode != nil, "SubFolder child should exist")
-    assertTrue((subNode?.size ?? 0) >= 300 * 1024, "SubFolder size should be >= 300 KB")
+    assertTrue(rootNode.size >= 600 * 1024, "Total size should be >= 600 KB (including Sample.app package), got \(rootNode.size)")
+    let appNode = rootNode.children.first { $0.name == "Sample.app" }
+    assertTrue(appNode != nil, "Sample.app package child should exist")
+    assertTrue((appNode?.size ?? 0) >= 200 * 1024, "Sample.app package size should be >= 200 KB, got \(appNode?.size ?? 0)")
     
     try? FileManager.default.removeItem(at: tempDir)
     print("  ✅ SpaceAnalyzerTests passed!")
@@ -285,8 +388,11 @@ struct TestRunnerApp {
         print("  CLEANMAC AUTOMATED TEST SUITE")
         print("========================================")
         
-        runSafetyPolicyTests()
         do {
+            try runDiskSizingEngineTests()
+            runAppUninstallerMatchingTests()
+            runAtomFeedUpdaterTests()
+            runSafetyPolicyTests()
             try await runCleanupEngineTests()
             try await runDuplicateFinderTests()
         } catch {

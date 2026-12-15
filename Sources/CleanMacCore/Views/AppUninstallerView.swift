@@ -1,7 +1,9 @@
 import SwiftUI
 import AppKit
 
-/// Clean, filter-free interface for selecting single or multiple macOS applications to uninstall and clean their residual files.
+/// Clean, filter-free interface for selecting single or multiple macOS applications to uninstall
+/// along with ALL associated Group Containers, Containers, Application Support, Caches, HTTPStorages,
+/// WebKit, Preferences, Logs, Saved States, and LaunchAgents.
 public struct AppUninstallerView: View {
     @EnvironmentObject private var appState: AppState
     @StateObject private var viewModel = AppUninstallerViewModel()
@@ -9,14 +11,28 @@ public struct AppUninstallerView: View {
     
     public init() {}
     
+    private var totalInstalledFootprint: Int64 {
+        viewModel.userApps.reduce(0) { $0 + $1.totalSize }
+    }
+    
     public var body: some View {
         VStack(spacing: 0) {
-            // Top Header (Filter removed for a clean, uncluttered layout)
+            // Clean Header
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Applications")
-                        .font(.system(size: 22, weight: .bold))
-                    Text("Check one or multiple applications to uninstall them along with their support and cache files.")
+                    HStack(spacing: 8) {
+                        Text("Applications")
+                            .font(.system(size: 22, weight: .bold))
+                        if !viewModel.userApps.isEmpty {
+                            Text("\(viewModel.userApps.count) apps • \(ByteFormatter.format(totalInstalledFootprint))")
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .foregroundColor(.secondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(Color.primary.opacity(0.06)))
+                        }
+                    }
+                    Text("Inspect true app footprints including Group Containers, Containers, Caches, and Support files.")
                         .font(.system(size: 12))
                         .foregroundColor(.secondary)
                 }
@@ -59,13 +75,12 @@ public struct AppUninstallerView: View {
                 Divider()
             }
             
-            // Main Content
             if viewModel.isScanning {
                 VStack(spacing: 14) {
                     Spacer()
                     ProgressView()
                         .scaleEffect(1.2)
-                    Text("Scanning installed applications...")
+                    Text("Measuring applications & Group Containers...")
                         .font(.system(size: 13))
                         .foregroundColor(.secondary)
                     Spacer()
@@ -111,7 +126,7 @@ public struct AppUninstallerView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Selected application bundles and all checked support, cache, and preference files (\(ByteFormatter.format(viewModel.totalUninstallSize))) will be moved safely to macOS Trash.")
+            Text("Selected application bundles and all checked support, Group Container, cache, and preference files (\(ByteFormatter.format(viewModel.totalUninstallSize))) will be moved safely to macOS Trash.")
         }
     }
     
@@ -135,7 +150,6 @@ public struct AppUninstallerView: View {
     
     private var leftAppListPane: some View {
         VStack(spacing: 0) {
-            // Search Bar
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .foregroundColor(.secondary)
@@ -159,16 +173,19 @@ public struct AppUninstallerView: View {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(Color(nsColor: .controlBackgroundColor))
             )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+            )
             .padding(.horizontal, 12)
             .padding(.top, 12)
             .padding(.bottom, 8)
             
-            // Multi-Select Summary & Select All Bar
             HStack {
                 if !viewModel.checkedApps.isEmpty {
                     Text("\(viewModel.checkedApps.count) selected")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(.accentColor)
+                        .foregroundColor(.primary)
                 } else {
                     Text("\(viewModel.filteredApps.count) applications")
                         .font(.system(size: 11))
@@ -184,7 +201,7 @@ public struct AppUninstallerView: View {
                     }
                     .buttonStyle(.plain)
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(.accentColor)
+                    .foregroundColor(.secondary)
                 }
             }
             .padding(.horizontal, 14)
@@ -228,7 +245,7 @@ public struct AppUninstallerView: View {
                             
                             Text(app.formattedTotalSize)
                                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                .foregroundColor(app.isSelected ? .accentColor : .secondary)
+                                .foregroundColor(app.isSelected ? .primary : .secondary)
                         }
                         .padding(.vertical, 3)
                         .tag(app.id)
@@ -260,7 +277,7 @@ public struct AppUninstallerView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(minWidth: 440)
+        .frame(minWidth: 460)
     }
 }
 
@@ -268,13 +285,54 @@ private struct AppDetailInspectorView: View {
     let app: AppItem
     @ObservedObject var viewModel: AppUninstallerViewModel
     
+    private var hasLockedRelatedFiles: Bool {
+        app.relatedItems.contains { $0.accessError != nil }
+    }
+    
+    private var isAppRunning: Bool {
+        NSWorkspace.shared.runningApplications.contains {
+            ($0.bundleIdentifier != nil && $0.bundleIdentifier == app.bundleIdentifier) ||
+            $0.bundleURL == app.bundleURL
+        }
+    }
+    
+    private var groupedRelatedFiles: [(title: String, items: [ScannedItem])] {
+        var groups: [(String, [ScannedItem])] = []
+        let groupContainers = app.relatedItems.filter { $0.path.contains("/Group Containers/") }
+        let containers = app.relatedItems.filter { $0.path.contains("/Containers/") && !$0.path.contains("/Group Containers/") }
+        let support = app.supportItems
+        let caches = app.relatedItems.filter {
+            $0.path.contains("/Caches/") || $0.path.contains("/HTTPStorages/") || $0.path.contains("/WebKit/")
+        }
+        let prefsAndAgents = app.relatedItems.filter {
+            $0.path.contains("/Preferences/") || $0.path.contains("/LaunchAgents/") || $0.path.contains("/Cookies/")
+        }
+        let logsAndState = app.relatedItems.filter {
+            $0.path.contains("/Logs/") || $0.path.contains("/Saved Application State/") || $0.path.contains("/Application Scripts/")
+        }
+        
+        let accountedIDs = Set(
+            (groupContainers + containers + support + caches + prefsAndAgents + logsAndState).map(\.id)
+        )
+        let other = app.relatedItems.filter { !accountedIDs.contains($0.id) }
+        
+        if !groupContainers.isEmpty { groups.append(("Group Containers", groupContainers)) }
+        if !containers.isEmpty { groups.append(("App Containers", containers)) }
+        if !support.isEmpty { groups.append(("Application Support", support)) }
+        if !caches.isEmpty { groups.append(("Caches, HTTP & WebKit", caches)) }
+        if !prefsAndAgents.isEmpty { groups.append(("Preferences & Launch Agents", prefsAndAgents)) }
+        if !logsAndState.isEmpty { groups.append(("Logs, Scripts & Saved State", logsAndState)) }
+        if !other.isEmpty { groups.append(("Other Files", other)) }
+        return groups
+    }
+    
     var body: some View {
         VStack(spacing: 0) {
-            // Multi-App Batch Banner (shown when >1 apps are checked)
+            // Multi-App Batch Banner
             if viewModel.checkedApps.count > 1 {
                 HStack(spacing: 10) {
                     Image(systemName: "checkmark.circle.fill")
-                        .foregroundColor(.accentColor)
+                        .foregroundColor(.primary)
                     Text("\(viewModel.checkedApps.count) applications checked for batch uninstall")
                         .font(.system(size: 12, weight: .semibold))
                     Spacer()
@@ -287,7 +345,7 @@ private struct AppDetailInspectorView: View {
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 10)
-                .background(Color.accentColor.opacity(0.1))
+                .background(Color.primary.opacity(0.05))
                 
                 Divider()
             }
@@ -299,8 +357,18 @@ private struct AppDetailInspectorView: View {
                     .frame(width: 52, height: 52)
                 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(app.name)
-                        .font(.system(size: 17, weight: .bold))
+                    HStack(spacing: 8) {
+                        Text(app.name)
+                            .font(.system(size: 17, weight: .bold))
+                        if isAppRunning {
+                            Text("Running")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(Color.green.opacity(0.14)))
+                                .foregroundColor(.green)
+                        }
+                    }
                     if let bID = app.bundleIdentifier {
                         Text(bID)
                             .font(.system(size: 11, design: .monospaced))
@@ -316,22 +384,40 @@ private struct AppDetailInspectorView: View {
                 Spacer()
                 
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text("App Total")
+                    Text("Total Footprint")
                         .font(.system(size: 10))
                         .foregroundColor(.secondary)
                     Text(app.formattedTotalSize)
-                        .font(.system(size: 18, weight: .bold, design: .rounded))
+                        .font(.system(size: 19, weight: .bold, design: .rounded))
                 }
             }
             .padding(20)
-            .background(Color(nsColor: .controlBackgroundColor).opacity(0.4))
+            .background(Color(nsColor: .controlBackgroundColor).opacity(0.45))
             
             Divider()
             
-            // Scrollable File Breakdown
+            // Scrollable Grouped File Breakdown
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    // When multiple apps are checked, show a compact batch summary list first
+                    if hasLockedRelatedFiles {
+                        HStack(spacing: 10) {
+                            Image(systemName: "lock.shield")
+                                .foregroundColor(.orange)
+                            Text("Some sandboxed containers are restricted by macOS. Grant Full Disk Access in System Settings to measure their full size.")
+                                .font(.system(size: 11))
+                                .foregroundColor(.secondary)
+                            Spacer()
+                            Button("Grant Access") {
+                                PermissionHelper.openFullDiskAccessSettings()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.08)))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.orange.opacity(0.2), lineWidth: 1))
+                    }
+                    
                     if viewModel.checkedApps.count > 1 {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("SELECTED APPLICATIONS (\(viewModel.checkedApps.count))")
@@ -373,15 +459,21 @@ private struct AppDetailInspectorView: View {
                     
                     // Main App Bundle Row
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("APPLICATION BUNDLE — \(app.name.uppercased())")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundColor(.secondary)
+                        HStack {
+                            Text("APPLICATION BUNDLE")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(.secondary)
+                            Spacer()
+                            Text(app.formattedAppSize)
+                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                .foregroundColor(.secondary)
+                        }
                         
                         HStack(spacing: 12) {
                             Image(systemName: "checkmark.square.fill")
                                 .foregroundColor(.accentColor)
                             Image(systemName: "app.fill")
-                                .foregroundColor(.accentColor)
+                                .foregroundColor(.secondary)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(app.bundleURL.lastPathComponent)
                                     .font(.system(size: 13, weight: .medium))
@@ -393,36 +485,57 @@ private struct AppDetailInspectorView: View {
                             Spacer()
                             Text(app.formattedAppSize)
                                 .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                                .foregroundColor(.secondary)
+                                .foregroundColor(.primary.opacity(0.85))
                         }
                         .padding(12)
                         .background(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .fill(Color(nsColor: .controlBackgroundColor).opacity(0.6))
                         )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(Color.primary.opacity(0.07), lineWidth: 1)
+                        )
                     }
                     
-                    if !app.relatedItems.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("ASSOCIATED FILES FOR \(app.name.uppercased()) (\(app.relatedItems.count))")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundColor(.secondary)
-                            
-                            VStack(spacing: 0) {
-                                ForEach(app.relatedItems) { item in
-                                    FileRowView(item: item) {
-                                        viewModel.toggleRelatedFile(in: app, itemId: item.id)
-                                    }
-                                    Divider()
+                    // Grouped Associated Files
+                    if !groupedRelatedFiles.isEmpty {
+                        ForEach(groupedRelatedFiles, id: \.title) { group in
+                            let groupTotal = group.items.reduce(0) { $0 + $1.size }
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text("\(group.title.uppercased()) (\(group.items.count))")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundColor(.secondary)
+                                    Spacer()
+                                    Text(ByteFormatter.format(groupTotal))
+                                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                        .foregroundColor(.secondary)
                                 }
+                                
+                                VStack(spacing: 0) {
+                                    ForEach(group.items) { item in
+                                        FileRowView(item: item) {
+                                            viewModel.toggleRelatedFile(in: app, itemId: item.id)
+                                        }
+                                        if item.id != group.items.last?.id {
+                                            Divider()
+                                                .padding(.leading, 36)
+                                        }
+                                    }
+                                }
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.45))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .stroke(Color.primary.opacity(0.07), lineWidth: 1)
+                                )
                             }
-                            .background(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.4))
-                            )
                         }
                     } else {
-                        Text("No additional support or preference files detected for \(app.name).")
+                        Text("No additional support, container, or preference files detected for \(app.name).")
                             .font(.system(size: 12))
                             .foregroundColor(.secondary)
                             .padding(.top, 4)

@@ -21,7 +21,11 @@ public struct GitHubRelease: Codable, Sendable {
     }
     
     public var cleanVersion: String {
-        tagName.trimmingCharacters(in: .whitespacesAndNewlines)
+        Self.normalizeVersion(tagName)
+    }
+    
+    public static func normalizeVersion(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "^[vV]", with: "", options: .regularExpression)
     }
 }
@@ -38,6 +42,15 @@ public struct GitHubAsset: Codable, Sendable {
     }
 }
 
+/// Parsed release metadata extracted from GitHub's rate-limit-free Atom feed (`releases.atom`).
+public struct AtomReleaseEntry: Sendable, Equatable {
+    public let tag: String
+    public let version: String
+    public let title: String
+    public let notes: String
+    public let htmlURL: URL
+}
+
 /// States for the in-app software updater.
 public enum UpdateState: Equatable, Sendable {
     case idle
@@ -50,15 +63,16 @@ public enum UpdateState: Equatable, Sendable {
 }
 
 /// Service and ViewModel that checks GitHub Releases (`abzgif/mac-cleaner`) for updates
-/// and downloads, installs, and relaunches the new version directly from within the app.
+/// without ever hitting GitHub REST API 403 rate-limit errors (uses rate-limit-free Atom feed
+/// and `/releases/latest` web redirect first, with best-effort API enrichment).
 @MainActor
 public final class AppUpdaterViewModel: ObservableObject {
     public static let shared = AppUpdaterViewModel()
     
-    public static let repoOwner = "abzgif"
-    public static let repoName = "mac-cleaner"
-    public static let fallbackVersion = "1.1.0"
-    public static let fallbackBuild = "2"
+    public nonisolated static let repoOwner = "abzgif"
+    public nonisolated static let repoName = "mac-cleaner"
+    public nonisolated static let fallbackVersion = "1.2.0"
+    public nonisolated static let fallbackBuild = "3"
     
     @Published public var state: UpdateState = .idle
     @Published public var autoCheckOnLaunch: Bool {
@@ -97,114 +111,179 @@ public final class AppUpdaterViewModel: ObservableObject {
         self.lastCheckedDate = UserDefaults.standard.object(forKey: "CleanMac.lastUpdateCheckDate") as? Date
     }
     
-    /// Checks GitHub Releases for a newer version of CleanMac, falling back to the rate-limit-free web redirect if the API returns 403/429.
+    private nonisolated static func githubURL(host: String = "github.com", path: String) -> URL? {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = host
+        components.path = path
+        return components.url
+    }
+    
+    /// Checks GitHub Releases using rate-limit-free endpoints (Atom feed + `/releases/latest` redirect)
+    /// so shared IPs never fail with HTTP 403 rate-limit errors.
     public func checkForUpdates() {
         guard state != .checking else { return }
         state = .checking
         
         let currentVer = self.currentVersion
-        let apiURLString = "https://api.github.com/repos/\(Self.repoOwner)/\(Self.repoName)/releases/latest"
-        let webLatestURLString = "https://github.com/\(Self.repoOwner)/\(Self.repoName)/releases/latest"
+        let repoPath = "/\(Self.repoOwner)/\(Self.repoName)"
         
-        guard let apiURL = URL(string: apiURLString),
-              let webLatestURL = URL(string: webLatestURLString) else {
+        guard let atomURL = Self.githubURL(path: "\(repoPath)/releases.atom"),
+              let webLatestURL = Self.githubURL(path: "\(repoPath)/releases/latest"),
+              let apiURL = Self.githubURL(host: "api.github.com", path: "/repos\(repoPath)/releases/latest") else {
             state = .failed("Invalid GitHub release URL.")
             return
         }
         
         Task { [weak self] in
             guard let self = self else { return }
-            do {
-                // 1. Try GitHub REST API first for rich release notes and exact asset URLs
-                var request = URLRequest(url: apiURL)
-                request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-                request.setValue("CleanMac/\(currentVer)", forHTTPHeaderField: "User-Agent")
-                request.cachePolicy = .reloadIgnoringLocalCacheData
-                request.timeoutInterval = 12
-                
-                let (data, response) = try await URLSession.shared.data(for: request)
-                if let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 {
-                    let release = try JSONDecoder().decode(GitHubRelease.self, from: data)
-                    self.lastCheckedDate = Date()
-                    self.applyReleaseCheckResult(
-                        remoteVersion: release.cleanVersion,
-                        currentVersion: currentVer,
-                        notes: release.body,
-                        assets: release.assets,
-                        releasePageURL: URL(string: release.htmlUrl) ?? webLatestURL
-                    )
-                    return
-                }
-                
-                // 2. Fallback: Use GitHub's rate-limit-free /releases/latest redirect when API returns 403/429 or is unavailable
-                var webRequest = URLRequest(url: webLatestURL)
-                webRequest.httpMethod = "HEAD"
-                webRequest.setValue("CleanMac/\(currentVer)", forHTTPHeaderField: "User-Agent")
-                webRequest.cachePolicy = .reloadIgnoringLocalCacheData
-                webRequest.timeoutInterval = 12
-                
-                let (_, webResponse) = try await URLSession.shared.data(for: webRequest)
-                guard let webHTTP = webResponse as? HTTPURLResponse,
-                      (200...399).contains(webHTTP.statusCode),
-                      let finalURL = webHTTP.url else {
-                    self.state = .failed("Unable to reach GitHub Releases.")
-                    return
-                }
-                
+            let ua = "CleanMac/\(currentVer)"
+            
+            // Strategy 1 (Primary, Zero Rate Limit): GitHub Releases Atom Feed
+            if let atomEntry = await Self.fetchLatestFromAtomFeed(url: atomURL, userAgent: ua) {
                 self.lastCheckedDate = Date()
-                let tag = finalURL.lastPathComponent
-                let remoteVer = tag.trimmingCharacters(in: .whitespacesAndNewlines)
-                    .replacingOccurrences(of: "^[vV]", with: "", options: .regularExpression)
                 
-                // Ensure the redirected URL actually resolved to a tag (e.g. .../releases/tag/v1.2.0)
-                guard finalURL.path.contains("/releases/tag/"), !remoteVer.isEmpty, remoteVer.lowercased() != "latest" else {
-                    self.state = .upToDate(currentVersion: currentVer)
-                    return
-                }
+                // Best-effort optional asset lookup via REST API (silently ignored if 403/429)
+                let apiRelease = await Self.fetchOptionalAPIRelease(url: apiURL, userAgent: ua)
+                let downloadURL = Self.preferredDownloadURL(
+                    tag: atomEntry.tag,
+                    version: atomEntry.version,
+                    assets: apiRelease?.assets ?? []
+                )
+                let notes = (apiRelease?.body?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+                    ?? (atomEntry.notes.isEmpty ? "Bug fixes, accuracy improvements, and performance enhancements." : atomEntry.notes)
                 
-                let directZipURL = URL(string: "https://github.com/\(Self.repoOwner)/\(Self.repoName)/releases/download/\(tag)/CleanMac-\(remoteVer).zip")
-                    ?? URL(string: "https://github.com/\(Self.repoOwner)/\(Self.repoName)/releases/latest/download/CleanMac.zip")!
-                
-                if Self.isVersion(remoteVer, newerThan: currentVer) {
+                if Self.isVersion(atomEntry.version, newerThan: currentVer) {
                     self.state = .updateAvailable(
-                        version: remoteVer,
-                        notes: "CleanMac v\(remoteVer) is ready to download and install from GitHub.",
-                        downloadURL: directZipURL,
-                        releasePageURL: finalURL
+                        version: atomEntry.version,
+                        notes: notes,
+                        downloadURL: downloadURL,
+                        releasePageURL: atomEntry.htmlURL
                     )
                 } else {
                     self.state = .upToDate(currentVersion: currentVer)
                 }
-            } catch {
-                self.state = .failed("Unable to check for updates: \(error.localizedDescription)")
+                return
             }
+            
+            // Strategy 2 (Secondary, Zero Rate Limit): Follow /releases/latest web redirect
+            if let redirectResult = await Self.fetchLatestFromWebRedirect(url: webLatestURL, userAgent: ua) {
+                self.lastCheckedDate = Date()
+                let downloadURL = Self.preferredDownloadURL(tag: redirectResult.tag, version: redirectResult.version, assets: [])
+                if Self.isVersion(redirectResult.version, newerThan: currentVer) {
+                    self.state = .updateAvailable(
+                        version: redirectResult.version,
+                        notes: "CleanMac v\(redirectResult.version) is ready to download and install from GitHub.",
+                        downloadURL: downloadURL,
+                        releasePageURL: redirectResult.releasePageURL
+                    )
+                } else {
+                    self.state = .upToDate(currentVersion: currentVer)
+                }
+                return
+            }
+            
+            // Strategy 3 (Last Resort): REST API
+            if let apiRelease = await Self.fetchOptionalAPIRelease(url: apiURL, userAgent: ua) {
+                self.lastCheckedDate = Date()
+                let remoteVer = apiRelease.cleanVersion
+                let downloadURL = Self.preferredDownloadURL(tag: apiRelease.tagName, version: remoteVer, assets: apiRelease.assets)
+                let releasePage = URL(string: apiRelease.htmlUrl) ?? webLatestURL
+                let notes = (apiRelease.body?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+                    ?? "Bug fixes, accuracy improvements, and performance enhancements."
+                
+                if Self.isVersion(remoteVer, newerThan: currentVer) {
+                    self.state = .updateAvailable(
+                        version: remoteVer,
+                        notes: notes,
+                        downloadURL: downloadURL,
+                        releasePageURL: releasePage
+                    )
+                } else {
+                    self.state = .upToDate(currentVersion: currentVer)
+                }
+                return
+            }
+            
+            self.state = .failed("Unable to reach GitHub Releases. Please check your internet connection and try again.")
         }
     }
     
-    private func applyReleaseCheckResult(
-        remoteVersion: String,
-        currentVersion: String,
-        notes: String?,
-        assets: [GitHubAsset],
-        releasePageURL: URL
-    ) {
-        if Self.isVersion(remoteVersion, newerThan: currentVersion) {
-            let preferredAsset = assets.first(where: { $0.name.lowercased().hasSuffix(".zip") }) ??
-                                 assets.first(where: { $0.name.lowercased().hasSuffix(".dmg") })
-            
-            let downloadURL = URL(string: preferredAsset?.browserDownloadUrl ?? "") ?? releasePageURL
-            let cleanNotes = (notes?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
-                ?? "Bug fixes, safety improvements, and performance enhancements."
-            
-            self.state = .updateAvailable(
-                version: remoteVersion,
-                notes: cleanNotes,
-                downloadURL: downloadURL,
-                releasePageURL: releasePageURL
-            )
-        } else {
-            self.state = .upToDate(currentVersion: currentVersion)
+    // MARK: - Rate-Limit-Free Fetchers
+    
+    private nonisolated static func fetchLatestFromAtomFeed(url: URL, userAgent: String) async -> AtomReleaseEntry? {
+        var request = URLRequest(url: url)
+        request.setValue("application/atom+xml, application/xml, text/xml", forHTTPHeaderField: "Accept")
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.timeoutInterval = 12
+        
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              http.statusCode == 200 else {
+            return nil
         }
+        
+        return parseLatestAtomRelease(from: data)
+    }
+    
+    private nonisolated static func fetchLatestFromWebRedirect(url: URL, userAgent: String) async -> (tag: String, version: String, releasePageURL: URL)? {
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue("text/html,application/xhtml+xml", forHTTPHeaderField: "Accept")
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.timeoutInterval = 12
+        
+        guard let (_, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200...399).contains(http.statusCode),
+              let finalURL = http.url else {
+            return nil
+        }
+        
+        guard finalURL.path.contains("/releases/tag/") else { return nil }
+        let tag = finalURL.lastPathComponent
+        let version = GitHubRelease.normalizeVersion(tag)
+        guard !version.isEmpty, version.lowercased() != "latest" else { return nil }
+        return (tag, version, finalURL)
+    }
+    
+    private nonisolated static func fetchOptionalAPIRelease(url: URL, userAgent: String) async -> GitHubRelease? {
+        var request = URLRequest(url: url)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.timeoutInterval = 8
+        
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              http.statusCode == 200 else {
+            return nil
+        }
+        
+        return try? JSONDecoder().decode(GitHubRelease.self, from: data)
+    }
+    
+    private nonisolated static func preferredDownloadURL(tag: String, version: String, assets: [GitHubAsset]) -> URL {
+        if let preferredAsset = assets.first(where: { $0.name.lowercased().hasSuffix(".zip") }) ??
+                                assets.first(where: { $0.name.lowercased().hasSuffix(".dmg") }),
+           let assetURL = URL(string: preferredAsset.browserDownloadUrl) {
+            return assetURL
+        }
+        
+        let repoPath = "/\(Self.repoOwner)/\(Self.repoName)"
+        return Self.githubURL(path: "\(repoPath)/releases/download/\(tag)/CleanMac-\(version).zip")
+            ?? Self.githubURL(path: "\(repoPath)/releases/latest/download/CleanMac.zip")!
+    }
+    
+    /// Parses the first `<entry>` in a GitHub `releases.atom` XML feed into an `AtomReleaseEntry`.
+    public nonisolated static func parseLatestAtomRelease(from data: Data) -> AtomReleaseEntry? {
+        let delegate = GitHubAtomParserDelegate()
+        let parser = XMLParser(data: data)
+        parser.delegate = delegate
+        parser.parse()
+        return delegate.firstEntry
     }
     
     /// Downloads the update archive from GitHub, extracts CleanMac.app, replaces the current app bundle, and relaunches automatically.
@@ -218,33 +297,41 @@ public final class AppUpdaterViewModel: ObservableObject {
                 let stagingDir = fileManager.temporaryDirectory.appendingPathComponent("CleanMacUpdate_\(UUID().uuidString)")
                 try fileManager.createDirectory(at: stagingDir, withIntermediateDirectories: true)
                 
-                // 1. Download archive (fallback to CleanMac.zip if versioned zip URL 404s)
-                var request = URLRequest(url: downloadURL)
-                request.setValue("CleanMac/\(self.currentVersion)", forHTTPHeaderField: "User-Agent")
-                var (tempFileURL, response) = try await URLSession.shared.download(for: request)
+                let repoPath = "/\(Self.repoOwner)/\(Self.repoName)"
+                let fallbackURLs: [URL] = [
+                    downloadURL,
+                    Self.githubURL(path: "\(repoPath)/releases/latest/download/CleanMac.zip"),
+                    Self.githubURL(path: "\(repoPath)/releases/download/v\(version)/CleanMac-\(version).dmg")
+                ].compactMap { $0 }
                 
-                if let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 404,
-                   let fallbackZipURL = URL(string: "https://github.com/\(Self.repoOwner)/\(Self.repoName)/releases/latest/download/CleanMac.zip") {
-                    var fallbackReq = URLRequest(url: fallbackZipURL)
-                    fallbackReq.setValue("CleanMac/\(self.currentVersion)", forHTTPHeaderField: "User-Agent")
-                    (tempFileURL, response) = try await URLSession.shared.download(for: fallbackReq)
+                var downloadedTempURL: URL?
+                var finalDownloadURL = downloadURL
+                
+                for candidateURL in fallbackURLs {
+                    var req = URLRequest(url: candidateURL)
+                    req.setValue("CleanMac/\(self.currentVersion)", forHTTPHeaderField: "User-Agent")
+                    if let (tempURL, resp) = try? await URLSession.shared.download(for: req),
+                       let http = resp as? HTTPURLResponse,
+                       (200...299).contains(http.statusCode) {
+                        downloadedTempURL = tempURL
+                        finalDownloadURL = candidateURL
+                        break
+                    }
                 }
                 
-                guard let httpResponse = response as? HTTPURLResponse,
-                      (200...299).contains(httpResponse.statusCode) else {
-                    throw NSError(domain: "CleanMacUpdater", code: 1, userInfo: [NSLocalizedDescriptionKey: "Failed to download update package."])
+                guard let tempFileURL = downloadedTempURL else {
+                    throw NSError(domain: "CleanMacUpdater", code: 1, userInfo: [NSLocalizedDescriptionKey: "Failed to download update package from GitHub."])
                 }
                 
                 self.state = .installing(version: version)
                 
-                let isDMG = downloadURL.pathExtension.lowercased() == "dmg"
+                let isDMG = finalDownloadURL.pathExtension.lowercased() == "dmg"
                 let archivePath = stagingDir.appendingPathComponent(isDMG ? "Update.dmg" : "Update.zip")
                 try fileManager.moveItem(at: tempFileURL, to: archivePath)
                 
                 let extractDir = stagingDir.appendingPathComponent("Extracted")
                 try fileManager.createDirectory(at: extractDir, withIntermediateDirectories: true)
                 
-                // 2. Extract .app bundle from .zip or .dmg
                 let extractedAppURL: URL
                 if isDMG {
                     extractedAppURL = try Self.extractAppFromDMG(dmgURL: archivePath, destinationDir: extractDir)
@@ -252,23 +339,18 @@ public final class AppUpdaterViewModel: ObservableObject {
                     extractedAppURL = try Self.extractAppFromZIP(zipURL: archivePath, destinationDir: extractDir)
                 }
                 
-                // 3. Remove quarantine flags so Gatekeeper allows launching the updated bundle
+                // Remove quarantine flags so Gatekeeper allows launching the updated bundle
                 let xattrProcess = Process()
                 xattrProcess.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
                 xattrProcess.arguments = ["-cr", extractedAppURL.path]
                 try? xattrProcess.run()
                 xattrProcess.waitUntilExit()
                 
-                // 4. Determine destination .app path
                 let currentBundleURL = Bundle.main.bundleURL
-                let targetAppURL: URL
-                if currentBundleURL.pathExtension.lowercased() == "app" {
-                    targetAppURL = currentBundleURL
-                } else {
-                    targetAppURL = URL(fileURLWithPath: "/Applications/CleanMac.app")
-                }
+                let targetAppURL: URL = currentBundleURL.pathExtension.lowercased() == "app"
+                    ? currentBundleURL
+                    : URL(fileURLWithPath: "/Applications/CleanMac.app")
                 
-                // 5. Spawn detached updater script that swaps the app bundle after exit and relaunches CleanMac
                 try Self.replaceAndRelaunch(newAppURL: extractedAppURL, targetAppURL: targetAppURL)
             } catch {
                 self.state = .failed("Update installation failed: \(error.localizedDescription)")
@@ -396,5 +478,86 @@ public final class AppUpdaterViewModel: ObservableObject {
         try task.run()
         
         NSApp.terminate(nil)
+    }
+}
+
+// MARK: - Atom Feed XML Parser
+
+private final class GitHubAtomParserDelegate: NSObject, XMLParserDelegate {
+    var firstEntry: AtomReleaseEntry?
+    
+    private var insideEntry = false
+    private var currentElement = ""
+    private var titleBuffer = ""
+    private var contentBuffer = ""
+    private var linkHref = ""
+    
+    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+        if firstEntry != nil { return }
+        if elementName == "entry" {
+            insideEntry = true
+            titleBuffer = ""
+            contentBuffer = ""
+            linkHref = ""
+        } else if insideEntry {
+            currentElement = elementName
+            if elementName == "link", let href = attributeDict["href"], !href.isEmpty {
+                linkHref = href
+            }
+        }
+    }
+    
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        guard insideEntry, firstEntry == nil else { return }
+        if currentElement == "title" {
+            titleBuffer += string
+        } else if currentElement == "content" {
+            contentBuffer += string
+        }
+    }
+    
+    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+        guard insideEntry, firstEntry == nil else { return }
+        if elementName == "entry" {
+            insideEntry = false
+            guard let url = URL(string: linkHref), url.path.contains("/releases/tag/") else {
+                return
+            }
+            let tag = url.lastPathComponent
+            let version = GitHubRelease.normalizeVersion(tag)
+            guard !version.isEmpty else { return }
+            
+            let cleanNotes = Self.stripHTML(contentBuffer)
+            firstEntry = AtomReleaseEntry(
+                tag: tag,
+                version: version,
+                title: titleBuffer.trimmingCharacters(in: .whitespacesAndNewlines),
+                notes: cleanNotes,
+                htmlURL: url
+            )
+            parser.abortParsing()
+        } else if elementName == currentElement {
+            currentElement = ""
+        }
+    }
+    
+    private static func stripHTML(_ html: String) -> String {
+        let withNewlines = html
+            .replacingOccurrences(of: "</li>", with: "\n", options: .caseInsensitive)
+            .replacingOccurrences(of: "</p>", with: "\n", options: .caseInsensitive)
+            .replacingOccurrences(of: "<br\\s*/?>", with: "\n", options: .regularExpression)
+            .replacingOccurrences(of: "<li[^>]*>", with: "• ", options: .regularExpression)
+        let stripped = withNewlines.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        let decoded = stripped
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'")
+        return decoded
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
     }
 }

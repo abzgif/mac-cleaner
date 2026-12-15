@@ -1,44 +1,61 @@
 import Foundation
 
-/// Analyzes storage distribution across directories and builds a drillable space tree.
+/// Analyzes storage distribution across directories using `DiskSizingEngine` (accurate APFS physical sizing,
+/// including packages like `.app` bundles and hidden subdirectories) and builds a drillable space tree.
 public final class SpaceAnalyzerService: Sendable {
     public static let shared = SpaceAnalyzerService()
     
     public init() {}
     
-    /// Analyzes the direct contents of a directory and computes their sizes.
-    public func analyzeDirectory(at directoryURL: URL) async -> SpaceItem {
+    /// Analyzes the direct contents of a directory and computes their exact physical disk sizes concurrently.
+    public func analyzeDirectory(at directoryURL: URL, includeHidden: Bool = true) async -> SpaceItem {
         return await Task.detached(priority: .userInitiated) {
             let fm = FileManager.default
-            let keys: [URLResourceKey] = [.fileSizeKey, .isDirectoryKey, .nameKey, .isPackageKey]
+            let keys: [URLResourceKey] = [.isDirectoryKey, .nameKey, .isPackageKey, .isSymbolicLinkKey]
+            let options: FileManager.DirectoryEnumerationOptions = includeHidden ? [] : [.skipsHiddenFiles]
             
             guard let contents = try? fm.contentsOfDirectory(
                 at: directoryURL,
                 includingPropertiesForKeys: keys,
-                options: [.skipsHiddenFiles]
+                options: options
             ) else {
                 return SpaceItem(name: directoryURL.lastPathComponent, url: directoryURL, size: 0, isDirectory: true)
             }
             
-            var childNodes: [SpaceItem] = []
-            var totalDirectorySize: Int64 = 0
-            
-            for childURL in contents {
-                guard let values = try? childURL.resourceValues(forKeys: Set(keys)) else { continue }
-                let isDir = (values.isDirectory ?? false) && !(values.isPackage ?? false)
-                let name = values.name ?? childURL.lastPathComponent
-                
-                let size: Int64
-                if isDir {
-                    size = self.calculateFolderSize(at: childURL)
-                } else {
-                    size = Int64(values.fileSize ?? 0)
+            var childNodes: [SpaceItem] = await withTaskGroup(of: SpaceItem?.self) { group in
+                for childURL in contents {
+                    group.addTask {
+                        let name = childURL.lastPathComponent
+                        if name == ".DS_Store" { return nil }
+                        
+                        let values = try? childURL.resourceValues(forKeys: Set(keys))
+                        let isSymlink = values?.isSymbolicLink ?? false
+                        let isPackage = values?.isPackage ?? false
+                        let isDir = (values?.isDirectory ?? false) && !isPackage && !isSymlink
+                        
+                        // Use DiskSizingEngine for EVERY item (packages, folders, and regular files)
+                        // so `.app` bundles and hidden subfolders are sized accurately!
+                        let size = DiskSizingEngine.measure(url: childURL).effectiveBytes
+                        
+                        return SpaceItem(
+                            name: values?.name ?? name,
+                            url: childURL,
+                            size: size,
+                            isDirectory: isDir
+                        )
+                    }
                 }
                 
-                totalDirectorySize += size
-                let node = SpaceItem(name: name, url: childURL, size: size, isDirectory: isDir)
-                childNodes.append(node)
+                var collected: [SpaceItem] = []
+                for await node in group {
+                    if let node = node {
+                        collected.append(node)
+                    }
+                }
+                return collected
             }
+            
+            let totalDirectorySize = childNodes.reduce(0) { $0 + $1.size }
             
             // Sort children descending by size
             childNodes.sort { $0.size > $1.size }
@@ -58,27 +75,5 @@ public final class SpaceAnalyzerService: Sendable {
                 percentage: 1.0
             )
         }.value
-    }
-    
-    /// Calculates the total recursive size of a directory.
-    private func calculateFolderSize(at folderURL: URL) -> Int64 {
-        let keys: [URLResourceKey] = [.fileSizeKey, .isDirectoryKey]
-        guard let enumerator = FileManager.default.enumerator(
-            at: folderURL,
-            includingPropertiesForKeys: keys,
-            options: [.skipsHiddenFiles, .skipsPackageDescendants],
-            errorHandler: { _, _ in true }
-        ) else {
-            return 0
-        }
-        
-        var total: Int64 = 0
-        while let fileURL = enumerator.nextObject() as? URL {
-            guard let values = try? fileURL.resourceValues(forKeys: Set(keys)),
-                  !(values.isDirectory ?? false) else { continue }
-            total += Int64(values.fileSize ?? 0)
-        }
-        
-        return total
     }
 }

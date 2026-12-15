@@ -15,43 +15,16 @@ public protocol Scannable: Sendable {
 /// Helper methods for scanners to calculate folder sizes and inspect filesystem metadata safely.
 public enum ScannerHelper {
     
-    /// Calculates the cumulative disk size of a file or directory tree in bytes.
+    /// Calculates the accurate physical disk size of a file or directory tree in bytes.
+    /// Properly descends into packages (`.app`, `.framework`, etc.), includes hidden files,
+    /// deduplicates hardlinks, and ignores symlinks and iCloud dataless placeholders.
     public static func size(of url: URL) -> Int64 {
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else {
-            return 0
-        }
-        
-        if !isDir.boolValue {
-            // Single file
-            if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-               let size = attrs[.size] as? Int64 {
-                return size
-            }
-            return 0
-        }
-        
-        // Directory traversal
-        guard let enumerator = FileManager.default.enumerator(
-            at: url,
-            includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
-            options: [.skipsPackageDescendants, .skipsHiddenFiles],
-            errorHandler: { _, _ in true }
-        ) else {
-            return 0
-        }
-        
-        var totalSize: Int64 = 0
-        while let fileURL = enumerator.nextObject() as? URL {
-            guard let resourceValues = try? fileURL.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
-                  let isRegular = resourceValues.isRegularFile, isRegular,
-                  let fileSize = resourceValues.fileSize else {
-                continue
-            }
-            totalSize += Int64(fileSize)
-        }
-        
-        return totalSize
+        return DiskSizingEngine.measure(url: url).effectiveBytes
+    }
+    
+    /// Returns full disk measurement including file count and permission-blocked count.
+    public static func detailedSize(of url: URL) -> DiskSizeResult {
+        return DiskSizingEngine.measure(url: url)
     }
     
     /// Retrieves the last modification date of an item.

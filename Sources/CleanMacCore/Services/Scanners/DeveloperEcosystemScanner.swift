@@ -1,8 +1,7 @@
 import Foundation
 
 /// Scans Android SDK components (System Images, NDKs, Platforms, Build-Tools, AVDs, SDK Caches)
-/// as well as Gradle, Maven, Homebrew, NPM, Yarn, PNPM, Bun, Pip, UV, Cargo, and Go caches.
-/// Individual SDK versions/images are listed separately so the user can choose which SDKs to clean.
+/// as well as Gradle, Maven, Homebrew, NPM, Yarn, PNPM, Bun, Pip, UV, Cargo, Go, Flutter/Pub, CocoaPods, and SwiftPM caches.
 public final class DeveloperEcosystemScanner: Scannable, Sendable {
     public let category: ScanCategory = .developerPackages
     
@@ -13,7 +12,7 @@ public final class DeveloperEcosystemScanner: Scannable, Sendable {
         let fileManager = FileManager.default
         let home = fileManager.homeDirectoryForCurrentUser
         
-        // 1. Expandable SDK directories (lists each version/image individually, unchecked by default so user chooses which SDKs to remove)
+        // 1. Expandable SDK directories (lists each version/image individually, unchecked by default)
         let expandableSDKTargets: [(prefix: String, base: URL, selectByDefault: Bool)] = [
             ("Android SDK System Image", home.appendingPathComponent("Library/Android/sdk/system-images"), false),
             ("Android NDK", home.appendingPathComponent("Library/Android/sdk/ndk"), false),
@@ -36,7 +35,7 @@ public final class DeveloperEcosystemScanner: Scannable, Sendable {
             
             for itemURL in subdirs {
                 if Task.isCancelled { break }
-                let size = ScannerHelper.size(of: itemURL)
+                let size = DiskSizingEngine.measure(url: itemURL).effectiveBytes
                 guard size > 1024 * 1024 else { continue } // > 1 MB
                 
                 let modDate = ScannerHelper.modificationDate(of: itemURL)
@@ -54,7 +53,7 @@ public final class DeveloperEcosystemScanner: Scannable, Sendable {
             }
         }
         
-        // 2. Developer & SDK Build/Download Caches (safe to clean to reclaim space)
+        // 2. Developer & SDK Build/Download Caches
         let cacheTargets: [(name: String, path: URL, selectByDefault: Bool)] = [
             ("Android SDK Temp Downloads", home.appendingPathComponent("Library/Android/sdk/.temp"), true),
             ("Android SDK Download Intermediates", home.appendingPathComponent("Library/Android/sdk/.downloadIntermediates"), true),
@@ -63,16 +62,21 @@ public final class DeveloperEcosystemScanner: Scannable, Sendable {
             ("Gradle Build Caches", home.appendingPathComponent(".gradle/caches"), false),
             ("Gradle Daemon Logs", home.appendingPathComponent(".gradle/daemon"), true),
             ("Maven Repository Cache", home.appendingPathComponent(".m2/repository"), false),
+            ("Flutter / Dart Pub Cache", home.appendingPathComponent(".pub-cache"), false),
             ("Homebrew Downloads Cache", home.appendingPathComponent("Library/Caches/Homebrew"), true),
             ("NPM Cache", home.appendingPathComponent(".npm/_cacache"), true),
             ("Yarn Cache", home.appendingPathComponent("Library/Caches/Yarn"), true),
             ("PNPM Store", home.appendingPathComponent("Library/pnpm/store"), false),
             ("Bun Install Cache", home.appendingPathComponent(".bun/install/cache"), true),
+            ("TypeScript Cache", home.appendingPathComponent("Library/Caches/typescript"), true),
+            ("Node-GYP Cache", home.appendingPathComponent("Library/Caches/node-gyp"), true),
             ("Python Pip Cache", home.appendingPathComponent("Library/Caches/pip"), true),
+            ("Python Pip Cache (.cache)", home.appendingPathComponent(".cache/pip"), true),
             ("Python UV Cache", home.appendingPathComponent(".cache/uv"), true),
             ("Rust Cargo Registry Cache", home.appendingPathComponent(".cargo/registry/cache"), true),
             ("Go Modules Cache", home.appendingPathComponent("go/pkg/mod/cache"), true),
             ("CocoaPods Cache", home.appendingPathComponent("Library/Caches/CocoaPods"), true),
+            ("Carthage Cache", home.appendingPathComponent("Library/Caches/org.carthage.CarthageKit"), true),
             ("SwiftPM Artifacts Cache", home.appendingPathComponent("Library/Caches/org.swift.swiftpm"), true)
         ]
         
@@ -81,7 +85,7 @@ public final class DeveloperEcosystemScanner: Scannable, Sendable {
             guard fileManager.fileExists(atPath: tool.path.path),
                   fileManager.isReadableFile(atPath: tool.path.path) else { continue }
             
-            let size = ScannerHelper.size(of: tool.path)
+            let size = DiskSizingEngine.measure(url: tool.path).effectiveBytes
             guard size > 1024 * 1024 else { continue } // > 1 MB
             
             let modDate = ScannerHelper.modificationDate(of: tool.path)

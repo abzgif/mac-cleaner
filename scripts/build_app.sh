@@ -30,6 +30,11 @@ if [ -f "Resources/AppIcon.icns" ]; then
     cp "Resources/AppIcon.icns" "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
 fi
 
+if [ -f "Resources/AppIcon_1024.png" ]; then
+    echo "🎨 Embedding AppIcon.png for in-app branding..."
+    cp "Resources/AppIcon_1024.png" "${APP_BUNDLE}/Contents/Resources/AppIcon.png"
+fi
+
 echo "🔐 Applying code signature with Hardened Runtime..."
 if [ -n "$DEVELOPER_ID_APPLICATION" ]; then
     echo "Using Developer ID Application identity: ${DEVELOPER_ID_APPLICATION}"

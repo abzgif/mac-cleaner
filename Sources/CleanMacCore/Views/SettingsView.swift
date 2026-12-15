@@ -1,11 +1,19 @@
 import SwiftUI
 import AppKit
 
-/// Minimal, unified Settings & Safety view managing in-app updates, exclusions, cleanup behavior, built-in IDE/app protections, and cleanup history.
+private final class PermissionStatusModel: ObservableObject {
+    @Published var hasFullDiskAccess: Bool = PermissionHelper.hasFullDiskAccess
+    func refresh() {
+        hasFullDiskAccess = PermissionHelper.hasFullDiskAccess
+    }
+}
+
+/// Minimal, unified Settings & Protection view managing in-app updates, Full Disk Access, exclusions, cleanup behavior, and cleanup history.
 public struct SettingsView: View {
     @StateObject private var viewModel = SettingsViewModel()
     @StateObject private var historyVM = HistoryViewModel()
     @StateObject private var updater = AppUpdaterViewModel.shared
+    @StateObject private var permissionModel = PermissionStatusModel()
     
     public init() {}
     
@@ -14,6 +22,7 @@ public struct SettingsView: View {
             VStack(alignment: .leading, spacing: 24) {
                 headerSection
                 softwareUpdateSection
+                permissionsSection
                 safetyProtectionSection
                 cleanupPreferencesSection
                 excludedFoldersSection
@@ -23,6 +32,10 @@ public struct SettingsView: View {
         }
         .onAppear {
             historyVM.refresh()
+            permissionModel.refresh()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            permissionModel.refresh()
         }
     }
     
@@ -32,7 +45,7 @@ public struct SettingsView: View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Settings & Protection")
                 .font(.system(size: 22, weight: .bold))
-            Text("Check for app updates, manage safety exclusions, cleanup behavior, and session history.")
+            Text("Check for app updates, verify Full Disk Access, manage safety exclusions, and review cleanup history.")
                 .font(.system(size: 12))
                 .foregroundColor(.secondary)
         }
@@ -48,13 +61,69 @@ public struct SettingsView: View {
         }
     }
     
+    private var permissionsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("SYSTEM PERMISSIONS")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(.secondary)
+            
+            HStack(spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(permissionModel.hasFullDiskAccess ? Color.green.opacity(0.12) : Color.orange.opacity(0.12))
+                        .frame(width: 38, height: 38)
+                    Image(systemName: permissionModel.hasFullDiskAccess ? "checkmark.shield.fill" : "lock.shield")
+                        .font(.system(size: 17))
+                        .foregroundColor(permissionModel.hasFullDiskAccess ? .green : .orange)
+                }
+                
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 8) {
+                        Text("Full Disk Access")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text(permissionModel.hasFullDiskAccess ? "Granted" : "Not Granted")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(permissionModel.hasFullDiskAccess ? .green : .orange)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(permissionModel.hasFullDiskAccess ? Color.green.opacity(0.12) : Color.orange.opacity(0.12)))
+                    }
+                    Text(permissionModel.hasFullDiskAccess
+                         ? "CleanMac can accurately measure all sandboxed app containers, Group Containers, Safari caches, and Mail downloads."
+                         : "Required to inspect macOS TCC-protected app containers (such as Telegram/Safari containers) and system caches accurately.")
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                }
+                
+                Spacer()
+                
+                if !permissionModel.hasFullDiskAccess {
+                    Button("Open Settings") {
+                        PermissionHelper.openFullDiskAccessSettings()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+            }
+            .padding(14)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.65))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+            )
+        }
+    }
+    
     private var safetyProtectionSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("ACTIVE SAFETY PROTECTIONS")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundColor(.secondary)
             
-            HStack(spacing: 10) {
+            HStack(spacing: 12) {
                 Image(systemName: "checkmark.shield.fill")
                     .foregroundColor(.green)
                     .font(.system(size: 18))
@@ -70,11 +139,11 @@ public struct SettingsView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color.green.opacity(0.08))
+                    .fill(Color.green.opacity(0.07))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(Color.green.opacity(0.2), lineWidth: 1)
+                    .stroke(Color.green.opacity(0.18), lineWidth: 1)
             )
         }
     }
@@ -124,11 +193,11 @@ public struct SettingsView: View {
             }
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.6))
+                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.65))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(Color.secondary.opacity(0.12), lineWidth: 1)
+                    .stroke(Color.primary.opacity(0.08), lineWidth: 1)
             )
         }
     }
@@ -169,7 +238,7 @@ public struct SettingsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(Color(nsColor: .controlBackgroundColor).opacity(0.4))
+                            .fill(Color(nsColor: .controlBackgroundColor).opacity(0.45))
                     )
             } else {
                 VStack(spacing: 6) {
@@ -210,7 +279,7 @@ public struct SettingsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(Color(nsColor: .controlBackgroundColor).opacity(0.4))
+                            .fill(Color(nsColor: .controlBackgroundColor).opacity(0.45))
                     )
             } else {
                 VStack(spacing: 8) {
@@ -231,14 +300,8 @@ private struct SoftwareUpdateCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color.accentColor.opacity(0.14))
-                        .frame(width: 42, height: 42)
-                    Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
-                        .font(.system(size: 22))
-                        .foregroundColor(.accentColor)
-                }
+                AppLogoView(size: 42)
+                    .shadow(color: .black.opacity(0.12), radius: 3, x: 0, y: 1)
                 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 8) {
@@ -249,7 +312,7 @@ private struct SoftwareUpdateCard: View {
                             .foregroundColor(.secondary)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(Capsule().fill(Color.secondary.opacity(0.12)))
+                            .background(Capsule().fill(Color.primary.opacity(0.07)))
                     }
                     
                     statusSubtitleView
@@ -274,7 +337,7 @@ private struct SoftwareUpdateCard: View {
                     Text(notes)
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
-                        .lineLimit(5)
+                        .lineLimit(6)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(.top, 2)
@@ -296,11 +359,11 @@ private struct SoftwareUpdateCard: View {
         .padding(14)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.6))
+                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.65))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Color.secondary.opacity(0.12), lineWidth: 1)
+                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
         )
     }
     
@@ -336,12 +399,12 @@ private struct SoftwareUpdateCard: View {
             }
         case .updateAvailable(let version, _, _, _):
             HStack(spacing: 4) {
-                Image(systemName: "sparkles")
-                    .foregroundColor(.accentColor)
+                Image(systemName: "arrow.down.circle.fill")
+                    .foregroundColor(.green)
                     .font(.system(size: 11))
-                Text("New version v\(version) is available to install!")
+                Text("New version v\(version) is available to install.")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(.accentColor)
+                    .foregroundColor(.green)
             }
         case .downloading(let version):
             HStack(spacing: 6) {
@@ -357,7 +420,7 @@ private struct SoftwareUpdateCard: View {
                     .controlSize(.small)
                 Text("Installing v\(version) and restarting CleanMac...")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(.accentColor)
+                    .foregroundColor(.primary)
             }
         case .failed(let message):
             Text(message)
@@ -415,7 +478,7 @@ private struct ExcludedPathRow: View {
     var body: some View {
         HStack {
             Image(systemName: "folder.fill")
-                .foregroundColor(.accentColor)
+                .foregroundColor(.secondary)
             Text(path)
                 .font(.system(size: 12, design: .monospaced))
                 .lineLimit(1)
@@ -441,7 +504,7 @@ private struct HistoryReportRow: View {
     
     var body: some View {
         HStack {
-            Image(systemName: "sparkles")
+            Image(systemName: "checkmark.circle.fill")
                 .foregroundColor(.green)
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(report.formattedBytesFreed) freed • \(report.fileCount) items")
