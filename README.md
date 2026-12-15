@@ -10,23 +10,23 @@
 
 ---
 
-## 📥 Download (v1.1.0)
+## 📥 Download (v1.2.0)
 
 Download the latest version of CleanMac for macOS (Sonoma 14.0+):
 
-- [**Download Latest Release on GitHub**](https://github.com/abzgif/mac-cleaner/releases/latest) (`CleanMac-1.1.0.dmg` & `CleanMac-1.1.0.zip`)
+- [**Download Latest Release on GitHub**](https://github.com/abzgif/mac-cleaner/releases/latest) (`CleanMac-1.2.0.dmg` & `CleanMac-1.2.0.zip`)
 
 > **In-App Updates**: Already have CleanMac installed? Open **Settings & Protection → Software Update** inside the app and click **Check for Updates** to download, install, and relaunch the newest version automatically.
 
 ---
 
-## ✨ What's New in v1.1.0
+## What's New in CleanMac v1.2.0
 
-- **In-App Update Checker & Installer**: Check GitHub Releases directly from **Settings**, view release notes, and install new versions with a single click.
-- **Streamlined Minimal 4-Tab UI**: Focused sidebar navigation (**Smart Clean**, **Applications**, **Storage Explorer**, and **Settings & Protection**) with real-time storage updates.
-- **SDK & Developer Cache Cleanup**: Inspect and clean individual Android SDK components (`system-images`, `ndk`, `platforms`, `build-tools`, `AVDs`, temp caches), Gradle (`~/.gradle/caches`, `wrapper/dists`), Maven (`~/.m2/repository`), Xcode (`DerivedData`, `iOS DeviceSupport`, Simulator caches), and package manager caches (`Homebrew`, `NPM`, `Yarn`, `PNPM`, `Bun`, `Pip`, `UV`, `Cargo`, `Go`, `CocoaPods`, `SwiftPM`).
-- **Multi-Select App Uninstaller**: Select multiple applications with checkboxes or `Select All` to batch-uninstall apps and clean their residual support, cache, and preference files.
-- **Hardened App & IDE Safety**: Preserves `~/Library/Application Support`, `~/Library/Preferences`, `.app` bundle internals, JDownloader 2, and Android Studio IDE configurations during general scans.
+- **Accurate APFS Physical Disk Sizing (DiskSizingEngine)**: Rebuilt sizing on POSIX fts_open using allocated disk blocks, descending into packages and hidden files, deduplicating hardlinks, and surfacing TCC-locked containers instead of Zero kB.
+- **Complete App Uninstaller with Group Containers**: Discovers Group Containers (with Apple Team ID & group. prefix matching for apps like Telegram), HTTPStorages, WebKit, Logs, Application Scripts, Cookies, and LaunchAgents.
+- **Real Temp & Sandboxed Cache Discovery**: Added TempFilesScanner, sandboxed container caches, all Chromium browser profiles, Safari container caches, and Flutter/Xcode developer caches.
+- **Rate-Limit-Free GitHub Updater (Fixes 403)**: Uses GitHub's rate-limit-free releases.atom feed and /releases/latest redirect first so update checks never fail with HTTP 403.
+- **Actual App Icon & Minimal Neutral UI Redesign**: Replaced the placeholder sidebar icon with the real CleanMac app logo and refined the full macOS interface.
 
 ---
 
